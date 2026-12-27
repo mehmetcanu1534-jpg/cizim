@@ -239,9 +239,9 @@ function undo(){
   if(i<0)return say('Bu sayfada geri alınacak çizimin yok.');
   const id=mine.splice(i,1)[0];
   put(id,{id,del:1});sync();send({k:'b',e:epoch,s:[{id,del:1}]})}
-function setEpoch(e){epoch=e;store.clear();mine.length=0;live.clear();disk(s=>{s.clear();s.put(e,'_e')});rebuild()}
+
 /* ---- bağlantı: iletiler şifreli olarak herkese açık iki aktarıcıdan geçer ---- */
-const KEY='xspIaNuAz/zhlF1XFzt5Sw==',ROOM='4e655c807f16388cf181c903',TOPIC='cizim2/'+ROOM;
+const KEY='xspIaNuAz/zhlF1XFzt5Sw==',ROOM='4e655c807f16388cf181c903',TOPIC='cizim3/'+ROOM;
 const HOSTS=window.CIZIM_HOSTS||['wss://broker.emqx.io:8084/mqtt','wss://broker.hivemq.com:8884/mqtt'];
 const me=Math.random().toString(36).slice(2,12),links=[],here=new Map();
 let seq=0,key=null,gone='',lastCur=null,tick=0;
@@ -273,7 +273,7 @@ async function hear(u){
   if(d.k==='l'){if(d.q>p.q){p.q=d.q;p.d=d;onLive(d)}return}
   if(!Number.isSafeInteger(d.e)||d.e<0)return;
   if(d.e<epoch){if(d.k!=='b')send({k:'h',...sum()});return}
-  if(d.e>epoch)setEpoch(d.e);
+  if(d.e!==epoch)return;
   if(d.k==='h'){const s=sum();if(d.n!==s.n||d.h!==s.h)list()}
   else if(d.k==='b'&&Array.isArray(d.s)){
     let ch=false;
@@ -386,6 +386,19 @@ $('pic').onclick=()=>$('file').click();
 $('undo').onclick=undo;$('clr').onclick=()=>ask('Bu sayfadaki her şey herkes için silinsin mi?',()=>wipe(page));$('plus').onclick=newPage;$('yes').onclick=()=>{$('ask').hidden=true;onYes?.()};$('no').onclick=()=>$('ask').hidden=true;
 $('in').onclick=()=>zoomAt(1.4);$('out').onclick=()=>zoomAt(1/1.4);$('fit').onclick=fitAll;
 
+/* ---- yeni sürüm çıkınca sayfa kendini yeniler (surum.txt ile aynı olmalı) ---- */
+const SURUM='3';
+async function guncel(){
+  try{
+    const c=await fetch('surum.txt?'+Date.now(),{cache:'no-store'});if(!c.ok)return;
+    const v=(await c.text()).trim();if(!/^\d+$/.test(v)||+v<=+SURUM||cur||placing)return;
+    if(Date.now()-(+sessionStorage.cizimYeni||0)<60000)return;sessionStorage.cizimYeni=Date.now();
+    location.replace(location.pathname+'?v='+v+'-'+Date.now().toString(36))
+  }catch{}}
+guncel();setInterval(guncel,60000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)guncel()});
+addEventListener('pageshow',e=>{if(e.persisted)guncel()});
+
 /* ---- başlat ---- */
 resize();ui();rebuild();frame();
 who();
@@ -393,7 +406,7 @@ who();
   await new Promise(done=>{try{
     const q=indexedDB.open('cizim-'+ROOM,1);q.onupgradeneeded=()=>q.result.createObjectStore('s');q.onerror=q.onblocked=done;
     q.onsuccess=()=>{idb=q.result;const s=idb.transaction('s').objectStore('s'),k=s.getAllKeys(),v=s.getAll();
-      v.onsuccess=()=>{k.result.forEach((id,i)=>{const r=v.result[i];if(id==='_e'){epoch=r;return}const c=r.del?{id,del:1}:clean(id,r);if(c&&!store.has(id))store.set(id,c)});let q=null;try{q=localStorage.cizimSayfa}catch{}if(q&&isPage(q))page=q;rebuild();done()};v.onerror=done}
+      v.onsuccess=()=>{k.result.forEach((id,i)=>{const r=v.result[i];if(id==='_e')return;const c=r.del?{id,del:1}:clean(id,r);if(c&&!store.has(id))store.set(id,c)});let q=null;try{q=localStorage.cizimSayfa}catch{}if(q&&isPage(q))page=q;rebuild();done()};v.onerror=done}
   }catch{done()}});
   if(!crypto.subtle)return say('Bu sayfa https ile açılmalı.',true);
   key=await crypto.subtle.importKey('raw',Uint8Array.from(atob(KEY),c=>c.charCodeAt(0)),'AES-GCM',false,['encrypt','decrypt']);
