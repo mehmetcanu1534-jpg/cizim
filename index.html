@@ -44,7 +44,7 @@ input[type=range]{width:104px;accent-color:#2f6bff}
 <canvas id="cv" aria-label="Çizim sayfası"></canvas>
 <div class="bar" id="zoom"><button id="out" aria-label="Uzaklaştır">−</button><button id="fit">Tümü</button><button id="in" aria-label="Yakınlaştır">+</button></div>
 <nav class="bar" id="tabs" aria-label="Sayfalar"><div id="tl"></div><button id="plus" aria-label="Yeni sayfa aç" title="Yeni sayfa">+</button></nav>
-<div class="bar" id="top"><span id="who" style="padding:0 8px"></span><button id="undo">Geri al</button><button id="clr">Temizle</button></div>
+<div class="bar" id="top"><button id="who" title="Bağlantı durumu"></button><button id="undo">Geri al</button><button id="clr">Temizle</button></div>
 <div class="bar" id="msg" role="status" hidden></div>
 <div class="bar" id="ask" hidden><span id="q"></span><button id="yes" class="go">Sil</button><button id="no">Vazgeç</button></div>
 <div class="bar" id="place" hidden><button id="put" class="go">Yerleştir</button><button id="drop">Vazgeç</button></div>
@@ -241,15 +241,19 @@ function undo(){
   put(id,{id,del:1});sync();send({k:'b',e:epoch,s:[{id,del:1}]})}
 
 /* ---- bağlantı: iletiler şifreli olarak herkese açık iki aktarıcıdan geçer ---- */
-const KEY='xspIaNuAz/zhlF1XFzt5Sw==',ROOM='4e655c807f16388cf181c903',TOPIC='cizim3/'+ROOM;
-const HOSTS=window.CIZIM_HOSTS||['wss://broker.emqx.io:8084/mqtt','wss://broker.hivemq.com:8884/mqtt'];
+const KEY='xspIaNuAz/zhlF1XFzt5Sw==',ROOM='4e655c807f16388cf181c903',TOPIC='cizim4/'+ROOM;
+const HOSTS=window.CIZIM_HOSTS||['wss://broker.emqx.io:8084/mqtt','wss://broker.hivemq.com:8884/mqtt','wss://mqtt.eclipseprojects.io:443/mqtt','wss://test.mosquitto.org:8081/mqtt'];
 const me=Math.random().toString(36).slice(2,12),links=[],here=new Map();
 let seq=0,key=null,gone='',lastCur=null,tick=0;
 async function send(o,liveOnly){
   if(!key)return;o.f=me;o.q=++seq;
   const iv=crypto.getRandomValues(new Uint8Array(12)),ct=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv},key,new TextEncoder().encode(JSON.stringify(o))));
   const u=new Uint8Array(12+ct.length);u.set(iv);u.set(ct,12);
-  for(const l of links)if(l.connected)l.publish(TOPIC,u,{qos:liveOnly?0:1},()=>{});
+  /* büyük iletiler 16 KB parçalara bölünür: 8 bayt kimlik, 2 bayt sıra, 2 bayt toplam */
+  const id=crypto.getRandomValues(new Uint8Array(8)),P=16000,n=Math.ceil(u.length/P);
+  for(let i=0;i<n;i++){
+    const c=u.subarray(i*P,(i+1)*P),f=new Uint8Array(12+c.length);f.set(id);f.set([i>>8,i&255,n>>8,n&255],8);f.set(c,12);
+    for(const l of links)if(l.connected)l.publish(TOPIC,f,{qos:liveOnly?0:1},()=>{})}
 }
 const tokens=()=>[...store.values()].map(s=>s.del?s.id+'-':s.id).sort();
 function sum(){let h=5381;for(const t of tokens())for(let i=0;i<t.length;i++)h=(h*33^t.charCodeAt(i))|0;return{e:epoch,n:store.size,h}}
@@ -264,6 +268,13 @@ function giveMissing(ids){
     if(has.has(s.id+'-')||(!s.del&&has.has(s.id)))continue;
     const n=s.del?30:s.t==='page'?60:s.t==='img'?s.a.length:s.p.length*6+110;if(z+n>60000)flush();b.push(s);z+=n}
   flush()}
+const parts=new Map(); /* aynı ileti birkaç servisten gelir, bir kez işlenir */
+function frame1(f){
+  if(f.length<13)return;const id=f.slice(0,8).join(),i=f[8]<<8|f[9],n=f[10]<<8|f[11];if(!n||i>=n)return;
+  let p=parts.get(id);if(!p)parts.set(id,p={t:Date.now(),a:[],c:0});
+  if(!p.a||p.a[i])return;p.a[i]=f.slice(12);if(++p.c<n)return;
+  const u=new Uint8Array(p.a.reduce((s,x)=>s+x.length,0));let o=0;for(const x of p.a){u.set(x,o);o+=x.length}
+  p.a=null;hear(u)}
 async function hear(u){
   let d;try{d=JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:u.slice(0,12)},key,u.slice(12))))}catch{return}
   if(!d||typeof d.f!=='string'||d.f===me)return;
@@ -283,6 +294,7 @@ async function hear(u){
     if(d.to===me)giveMissing(d.ids);
     if(d.ids.some(t=>{if(typeof t!=='string')return false;const del=t.endsWith('-'),o=store.get(del?t.slice(0,-1):t);return!o||(del&&!o.del)}))list(d.f)}
 }
+$('who').onclick=()=>say('Sürüm '+SURUM+' · '+(here.size+1)+' kişi · Bağlı servis: '+(links.map((l,i)=>l.connected?new URL(HOSTS[i]).hostname.split('.').slice(-2)[0]:'').filter(Boolean).join(', ')||'yok'));
 function who(){$('who').textContent=links.some(l=>l.connected)?(here.size+1)+' kişi':'Bağlanıyor…'}
 function cursors(){
   tabs();peers=[];for(const{d}of here.values()){if(d?.g!==page)continue;const k=d?.cur;if(Array.isArray(k)&&k.length===2&&k.every(Number.isFinite))peers.push({x:k[0],y:k[1],c:/^#[0-9a-f]{6}$/i.test(d.c)?d.c:'#111111'})}dirty=true}
@@ -294,7 +306,7 @@ function onLive(d){
   cursors()}
 function share(){ /* saniyede en çok ~14 ileti */
   if(tick)return;tick=setTimeout(()=>{tick=0;if(!here.size)return;const s=cur;let v=null;
-    if(s){const n=Math.max(0,s.p.length-440);v={id:s.id,g:s.g,k:s.k,t:s.t,c:s.c,w:s.w,o:s.o,n,p:s.p.slice(n)}}
+    if(s){const n=Math.max(0,s.p.length-240);v={id:s.id,g:s.g,k:s.k,t:s.t,c:s.c,w:s.w,o:s.o,n,p:s.p.slice(n)}}
     send({k:'l',s:v,g:page,cur:lastCur,c:S.c,x:gone},true)},70)}
 
 /* ---- parmak, kalem, fare ---- */
@@ -387,7 +399,7 @@ $('undo').onclick=undo;$('clr').onclick=()=>ask('Bu sayfadaki her şey herkes i�
 $('in').onclick=()=>zoomAt(1.4);$('out').onclick=()=>zoomAt(1/1.4);$('fit').onclick=fitAll;
 
 /* ---- yeni sürüm çıkınca sayfa kendini yeniler (surum.txt ile aynı olmalı) ---- */
-const SURUM='3';
+const SURUM='4';
 async function guncel(){
   try{
     const c=await fetch('surum.txt?'+Date.now(),{cache:'no-store'});if(!c.ok)return;
@@ -403,20 +415,20 @@ addEventListener('pageshow',e=>{if(e.persisted)guncel()});
 resize();ui();rebuild();frame();
 who();
 (async()=>{
-  await new Promise(done=>{try{
+  await new Promise(done=>{setTimeout(done,3000);try{
     const q=indexedDB.open('cizim-'+ROOM,1);q.onupgradeneeded=()=>q.result.createObjectStore('s');q.onerror=q.onblocked=done;
     q.onsuccess=()=>{idb=q.result;const s=idb.transaction('s').objectStore('s'),k=s.getAllKeys(),v=s.getAll();
-      v.onsuccess=()=>{k.result.forEach((id,i)=>{const r=v.result[i];if(id==='_e')return;const c=r.del?{id,del:1}:clean(id,r);if(c&&!store.has(id))store.set(id,c)});let q=null;try{q=localStorage.cizimSayfa}catch{}if(q&&isPage(q))page=q;rebuild();done()};v.onerror=done}
+      v.onsuccess=()=>{k.result.forEach((id,i)=>{const r=v.result[i];if(id==='_e')return;const c=r.del?{id,del:1}:clean(id,r);if(c&&!store.has(id))store.set(id,c)});let q=null;try{q=localStorage.cizimSayfa}catch{}if(q&&isPage(q))page=q;done();rebuild()};v.onerror=done}
   }catch{done()}});
   if(!crypto.subtle)return say('Bu sayfa https ile açılmalı.',true);
   key=await crypto.subtle.importKey('raw',Uint8Array.from(atob(KEY),c=>c.charCodeAt(0)),'AES-GCM',false,['encrypt','decrypt']);
   for(const h of HOSTS){
     const l=mqtt.connect(h,{protocolVersion:4,clean:true,reconnectPeriod:3000,connectTimeout:10000,keepalive:30});links.push(l);
     l.on('connect',()=>{l.subscribe(TOPIC,{qos:1},()=>send({k:'h',...sum()}));who();$('msg').hidden=true});
-    l.on('message',(t,u)=>hear(new Uint8Array(u)));l.on('close',who);l.on('error',()=>{});
+    l.on('message',(t,u)=>frame1(new Uint8Array(u)));l.on('close',who);l.on('error',()=>{});
   }
   setTimeout(()=>{if(!links.some(l=>l.connected))say('Bağlantı kurulamadı, tekrar deneniyor. Çizdiklerin bu cihazda duruyor.',true)},12000);
-  setInterval(()=>{send({k:'h',...sum()});for(const[f,p]of here)if(Date.now()-p.t>70000){here.delete(f);live.delete(f)}who();cursors()},10000);
+  setInterval(()=>{for(const[k,p]of parts)if(Date.now()-p.t>60000)parts.delete(k);send({k:'h',...sum()});for(const[f,p]of here)if(Date.now()-p.t>70000){here.delete(f);live.delete(f)}who();cursors()},10000);
   addEventListener('pagehide',()=>send({k:'bye'}));addEventListener('pageshow',e=>{if(e.persisted)send({k:'h',...sum()})});
 })();
 }
